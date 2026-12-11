@@ -1,169 +1,179 @@
-# ⚡ LeadFlow
+# LeadFlow
 
-> An AI-powered lead intake portal that automatically categorizes and summarizes incoming client requests — surfacing them on a clean, filterable dashboard.
+An AI-powered lead intake portal. Each request sent through the intake form is categorized and summarized automatically, then listed on a dashboard that can be filtered by category.
 
----
+## How it works
 
-## What it does
+When a prospective client submits the intake form, LeadFlow:
 
-When a potential client fills out the intake form, LeadFlow:
+1. **Categorizes the lead** with an LLM through the Groq API, as `Automation`, `Website`, `AI Integration`, `SEO`, `Custom Software` or `Other`.
+2. **Summarizes the request** in one sentence.
+3. **Stores the lead** and the AI fields in Supabase (PostgreSQL).
+4. **Lists it on the dashboard**, which refreshes after every submission.
 
-1. **Categorizes the lead** via an AI call (GROQ) — assigning it to one of: `Automation`, `Website`, `AI Integration`, `SEO`, or `Custom Software`
-2. **Generates a one-sentence summary** of what the client needs
-3. **Stores the enriched record** in a Supabase database
-4. **Surfaces it on the dashboard** — updated in real time after each submission
-
----
-
-## Stack
+## Tech stack
 
 | Layer | Technology |
 |---|---|
-| Framework | Next.js 16 (App Router) |
+| Framework | Next.js 16 (App Router), React 19 |
 | Language | TypeScript |
-| Styling | Tailwind CSS v4 + shadcn/ui |
-| Forms | React Hook Form + Yup |
+| UI | Tailwind CSS v4, shadcn/ui |
+| Forms and validation | React Hook Form, Yup |
 | Database | Supabase (PostgreSQL) |
-| AI | GROQ AI API |
-| Fonts | Playfair Display + DM Sans |
+| AI | Groq API (`openai/gpt-oss-20b`) |
 
----
+## Architecture
+
+### Data flow
+
+```
+Intake form (browser)
+      │
+      ▼
+POST /api/categorize ──► Groq API ──► { summary, category }
+      │
+      ▼
+POST /api/submit ──► server-side validation ──► Supabase insert
+      │
+      ▼
+revalidatePath() + router.refresh() ──► dashboard re-renders on the server
+```
+
+### Decision record: Next.js as a full-stack framework
+
+**Context**
+The task allowed any stack, such as a Python backend with a separate SPA. The app needs an intake form, an AI categorization step and a leads dashboard, and its API keys must never reach the browser.
+
+**Decision**
+Build the whole app in Next.js. Route handlers serve as the backend, and Server Components render the dashboard.
+
+**Reasons**
+- **Keys stay on the server:** `GROQ_API_KEY` and `SUPABASE_SERVICE_ROLE_KEY` are used only in route handlers, so no separate backend is needed to protect them.
+- **One codebase:** two small route handlers (`/api/categorize`, `/api/submit`) replace a standalone service. That avoids a second deployment, CORS setup and duplicate configuration.
+- **Direct data access:** the dashboard reads from Supabase on the server, with no extra API endpoint.
+- **Shared validation and types:** the same Yup schemas and Supabase types are used on the client and the server.
+- **Simple deployment:** a single stateless app that runs on Vercel or any Node host.
+- **Matches the suggested stack:** this is the stack the brief recommended.
+
+**Trade-off**
+The backend is tied to Node.js and TypeScript. If the backend grows to include background jobs or heavier domain logic, it should be split into its own service.
+
+### Validation and error handling
+
+- **User input** is validated in the browser with React Hook Form and Yup. The same schema is checked again on the server before anything is written.
+- **AI output** is validated in two steps: first the shape of the Groq response, then the parsed JSON, which must contain a summary and one of the allowed categories. Any other response is rejected instead of stored.
+- **Errors** return clear status codes (`400` for invalid input, `503` when Groq is unavailable) with a readable message, which the form shows as a toast notification.
+
+### Security
+
+- The `leads` table has Row Level Security enabled and no public policies, so it can't be read or written with the public key.
+- All database access goes through the server with the service role key. No secret is sent to the browser.
+- `.env*` files are excluded from version control.
 
 ## Project structure
 
 ```
 app/
-  page.tsx              # Intake form page (/)
-  dashboard/page.tsx    # Leads dashboard (/dashboard)
+  page.tsx                  # Intake form (/)
+  dashboard/page.tsx        # Leads dashboard (/dashboard), rendered on the server
   api/
-    categorize/         # POST — AI categorization via GROQ
-    submit/             # POST — validated insert into Supabase
-  globals.css           # Tailwind theme, fonts, animations
+    categorize/route.ts     # POST: AI categorization through Groq
+    submit/route.ts         # POST: validated insert into Supabase
+  database.types.ts         # Generated Supabase types
+  globals.css               # Tailwind theme, fonts and animations
 
 components/
   app/
-    form/IntakeForm.tsx         # Lead submission form
-    dashboard/Dashboard.tsx     # Leads list with filters
-    shared/Header.tsx           # Nav (Submit / Dashboard)
-    shared/Card.tsx             # Page wrapper card
+    form/IntakeForm.tsx     # Lead submission form
+    dashboard/Dashboard.tsx # Lead list with category filters
+    shared/                 # Header and page card
+  shadcn/                   # shadcn/ui components
 
 schemas/
-  lead.ts               # Yup schemas: LeadSubmission, GROQResponse, LeadRecord
+  lead.ts                   # Yup schemas shared by client and server
 
 lib/
-  supabase.ts           # Supabase admin client
+  supabase.ts               # Server-side Supabase client
+
+supabase/
+  migrations/               # Migration that creates the leads table
+  setup.sql                 # Same schema, for the Supabase SQL Editor
 ```
 
----
+## Data model
 
-## Data flow
+The `leads` table:
 
-```
-Client submits form
-      │
-      ▼
-POST /api/categorize  →  GROQ API  →  { summary, category }
-      │
-      ▼
-POST /api/submit  →  Supabase insert (lead + AI fields)
-      │
-      ▼
-router.refresh()  →  Dashboard re-fetches leads server-side
-```
-
----
-
-## Lead schema
-
-| Field | Type | Source |
+| Column | Type | Source |
 |---|---|---|
-| `name` | string | Form |
-| `email` | string | Form |
-| `business_name` | string | Form |
-| `industry` | string | Form (select) |
-| `message` | string | Form |
-| `ai_summary` | string | GROQ |
-| `ai_category` | string | GROQ |
-| `id` | uuid | Supabase |
-| `created_at` | timestamp | Supabase |
-
----
+| `id` | `uuid` | Generated by Supabase |
+| `created_at` | `timestamptz` | Generated by Supabase |
+| `name` | `text` | Form |
+| `email` | `text` | Form |
+| `business_name` | `text` | Form |
+| `industry` | `text` | Form (select) |
+| `message` | `text` | Form |
+| `ai_summary` | `text` | Groq |
+| `ai_category` | `text` | Groq |
 
 ## Getting started
 
-**1. Install dependencies**
+### Prerequisites
+
+- Node.js 20.9 or later
+- A [Supabase](https://supabase.com) project
+- A [Groq](https://console.groq.com) API key
+
+### 1. Clone and install
+
 ```bash
+git clone https://github.com/armirshehaj/lead-flow.git
+cd lead-flow
 npm install
 ```
-
-**2. Set environment variables**
-```bash
-# .env.local
-NEXT_PUBLIC_SUPABASE_URL=...
-SUPABASE_SERVICE_ROLE_KEY=...
-GROQ_API_KEY=...
-```
-
-**3. Run the dev server**
-```bash
-npm run dev
-```
-
-Open [http://localhost:3000](http://localhost:3000).
-
----
-
-## Self-hosting
-
-Want to run this with your own Supabase and GROQ account? Follow these steps.
-
-### 1. Create a Supabase project
-
-Go to [supabase.com](https://supabase.com) → **New project**.
-
-Once created, grab the following from **Project Settings → API**:
-- **Project URL** → `NEXT_PUBLIC_SUPABASE_URL`
-- **service_role** secret → `SUPABASE_SERVICE_ROLE_KEY`
 
 ### 2. Create the database table
 
-Install the [Supabase CLI](https://supabase.com/docs/guides/cli) if you haven't already:
+With the Supabase CLI (the project ref is in **Project Settings → General**):
+
 ```bash
-npm install -g supabase
+npx supabase link --project-ref <your-project-ref>
+npx supabase db push
 ```
 
-Link your project (find your project ref in **Project Settings → General**):
+Or, without the CLI, run `supabase/setup.sql` in the Supabase dashboard under **SQL Editor**.
+
+Both options create the `leads` table with Row Level Security enabled.
+
+### 3. Configure environment variables
+
+Create a `.env.local` file in the project root:
+
 ```bash
-supabase link --project-ref your-project-ref
+NEXT_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+SUPABASE_SERVICE_ROLE_KEY=<service-role-key>
+GROQ_API_KEY=<groq-api-key>
 ```
 
-Push the migration — this creates the `leads` table with RLS enabled:
-```bash
-supabase db push
-```
+The project URL and the `service_role` key are in your Supabase project settings. Create the Groq key in the Groq Console under **API Keys**.
 
-### 3. Get a Groq API key
-
-Go to [console.groq.com](https://console.groq.com) → **API Keys** → **Create API Key** → `GROQ_API_KEY`
-
-### 4. Configure environment variables
-
-Copy the example file and fill in your values:
+### 4. Run
 
 ```bash
-cp .env.example .env.local
-```
-
-```bash
-# .env.local
-NEXT_PUBLIC_SUPABASE_URL=https://xxxx.supabase.co
-SUPABASE_SERVICE_ROLE_KEY=eyJ...
-GROQ_API_KEY=gsk_...
-```
-
-### 5. Run
-
-```bash
-npm install
 npm run dev
 ```
+
+Submit a lead at [localhost:3000](http://localhost:3000) and view it at [localhost:3000/dashboard](http://localhost:3000/dashboard).
+
+## Scripts
+
+| Command | Description |
+|---|---|
+| `npm run dev` | Start the development server |
+| `npm run build` | Create a production build |
+| `npm run start` | Serve the production build |
+| `npm run lint` | Run ESLint |
+
+## Deployment
+
+LeadFlow is a single stateless Next.js app. To deploy on Vercel, import the repository and add the three environment variables. Any Node.js host that can run `npm run build` and `npm run start` works as well.
